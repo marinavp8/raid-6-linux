@@ -1,0 +1,17 @@
+# Sistema de ficheros y datos de prueba
+# 2026-12-05 13:54:32 UTC
+$ df -h /mnt/raid6
+$ echo "Prueba RAID 6 - redesplus" > /mnt/raid6/redesplus.txt
+$ dd if=/dev/urandom of=/mnt/raid6/aleatorio.bin bs=1M count=200 status=none
+$ cd /mnt/raid6 && sha256sum redesplus.txt aleatorio.bin | tee /root/raid6.sha256
+$ ls -l /mnt/raid6
+$ cat /mnt/raid6/redesplus.txt
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/md0        2.9G   24K  2.8G   1% /mnt/raid6
+ea12f19ba67cab0f52faa51518b46039cbe5d1e583c0dd86d5ba6b816bbbf0ea  redesplus.txt
+efa0bf6787a567fbd114a8c6ca7cb2db18fbab39584e2c3a41d2a6abefcc4e0f  aleatorio.bin
+total 204820
+-rw-r--r-- 1 root root 209715200 Dec  5 13:54 aleatorio.bin
+drwx------ 2 root root     16384 Dec  5 13:54 lost+found
+-rw-r--r-- 1 root root        26 Dec  5 13:54 redesplus.txt
+Prueba RAID 6 - redesplus

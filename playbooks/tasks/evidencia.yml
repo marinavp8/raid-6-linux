@@ -1,0 +1,18 @@
+---
+# Ejecuta `cmd` en la VM y guarda comando + salida en evidencias/<nombre>.txt
+- name: "Ejecutar: {{ nombre }}"
+  ansible.builtin.shell: |
+    exec 2>&1
+    {{ cmd }}
+  args:
+    executable: /bin/bash
+  register: ev
+  changed_when: false
+
+- name: "Guardar: {{ nombre }}"
+  ansible.builtin.copy:
+    content: "# {{ titulo }}\n# {{ now(utc=true, fmt='%Y-%m-%d %H:%M:%S UTC') }}\n$ {{ cmd | trim | replace('\n', '\n$ ') }}\n{{ ev.stdout }}\n"
+    dest: "{{ playbook_dir }}/../evidencias/{{ nombre }}.txt"
+    mode: "0644"
+  delegate_to: localhost
+  become: false

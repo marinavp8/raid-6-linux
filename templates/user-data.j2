@@ -1,0 +1,10 @@
+#cloud-config
+hostname: {{ vm_name }}
+users:
+  - name: ubuntu
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - {{ lookup('file', vm_pubkey_file) }}
+ssh_pwauth: false

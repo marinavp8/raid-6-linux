@@ -1,0 +1,145 @@
+
+PLAY [Preparar el hipervisor y arrancar la VM QEMU/KVM] ************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [raid-host]
+
+TASK [Comprobar que existe /dev/kvm] *******************************************
+ok: [raid-host]
+
+TASK [Abortar si no hay KVM] ***************************************************
+ok: [raid-host] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Instalar QEMU y utilidades (sin libvirt, no toca la red del host)] *******
+ok: [raid-host]
+
+TASK [Directorio de trabajo de la VM] ******************************************
+ok: [raid-host]
+
+TASK [¿Está ya la imagen base?] ************************************************
+ok: [raid-host]
+
+TASK [Descargar imagen cloud de Ubuntu (checksum verificado)] ******************
+skipping: [raid-host]
+
+TASK [Disco del sistema (overlay sobre la imagen base)] ************************
+ok: [raid-host]
+
+TASK [Discos virtuales para el RAID] *******************************************
+ok: [raid-host] => (item=1)
+ok: [raid-host] => (item=2)
+ok: [raid-host] => (item=3)
+ok: [raid-host] => (item=4)
+ok: [raid-host] => (item=5)
+ok: [raid-host] => (item=6)
+
+TASK [Configuración cloud-init] ************************************************
+ok: [raid-host]
+
+TASK [Metadatos cloud-init] ****************************************************
+ok: [raid-host]
+
+TASK [Generar disco seed] ******************************************************
+ok: [raid-host]
+
+TASK [Unidad systemd de la VM] *************************************************
+ok: [raid-host]
+
+TASK [Arrancar la VM] **********************************************************
+ok: [raid-host]
+
+PLAY [Esperar a que la VM acepte SSH] ******************************************
+
+TASK [Esperar conexión] ********************************************************
+ok: [raid6-vm]
+
+TASK [Esperar a que termine cloud-init] ****************************************
+ok: [raid6-vm]
+
+PLAY RECAP *********************************************************************
+raid-host                  : ok=13   changed=0    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+raid6-vm                   : ok=2    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+
+
+PLAY [Crear el RAID 6, el sistema de ficheros y persistirlo] *******************
+
+TASK [Gathering Facts] *********************************************************
+ok: [raid6-vm]
+
+TASK [Instalar mdadm] **********************************************************
+ok: [raid6-vm]
+
+TASK [¿Existe ya el array?] ****************************************************
+ok: [raid6-vm]
+
+TASK [Leer serie de cada disco] ************************************************
+skipping: [raid6-vm] => (item=sdb) 
+skipping: [raid6-vm] => (item=sdc) 
+skipping: [raid6-vm] => (item=sdd) 
+skipping: [raid6-vm] => (item=sde) 
+skipping: [raid6-vm] => (item=sdf) 
+skipping: [raid6-vm] => (item=sdg) 
+skipping: [raid6-vm]
+
+TASK [Seguridad - sdb..sdg deben ser los discos de datos y estar vacíos] *******
+skipping: [raid6-vm] => (item=sdb) 
+skipping: [raid6-vm] => (item=sdc) 
+skipping: [raid6-vm] => (item=sdd) 
+skipping: [raid6-vm] => (item=sde) 
+skipping: [raid6-vm] => (item=sdf) 
+skipping: [raid6-vm] => (item=sdg) 
+skipping: [raid6-vm]
+
+TASK [Partición primaria tipo fd en el primer disco (fdisk: n p 1 t fd w)] *****
+skipping: [raid6-vm]
+
+TASK [Copiar la tabla de particiones al resto con sfdisk] **********************
+skipping: [raid6-vm] => (item=sdc) 
+skipping: [raid6-vm] => (item=sdd) 
+skipping: [raid6-vm] => (item=sde) 
+skipping: [raid6-vm] => (item=sdf) 
+skipping: [raid6-vm] => (item=sdg) 
+skipping: [raid6-vm]
+
+TASK [Esperar a udev] **********************************************************
+skipping: [raid6-vm]
+
+TASK [Crear el RAID 6] *********************************************************
+skipping: [raid6-vm]
+
+TASK [Esperar a que termine la sincronización inicial] *************************
+ok: [raid6-vm]
+
+TASK [¿Tiene ya sistema de ficheros?] ******************************************
+ok: [raid6-vm]
+
+TASK [Crear ext4] **************************************************************
+skipping: [raid6-vm]
+
+TASK [Punto de montaje] ********************************************************
+ok: [raid6-vm]
+
+TASK [Obtener la línea ARRAY] **************************************************
+ok: [raid6-vm]
+
+TASK [Guardar el array en /etc/mdadm/mdadm.conf] *******************************
+ok: [raid6-vm]
+
+TASK [Actualizar initramfs] ****************************************************
+skipping: [raid6-vm]
+
+TASK [Entrada en /etc/fstab] ***************************************************
+ok: [raid6-vm]
+
+TASK [Recargar systemd si cambió fstab] ****************************************
+skipping: [raid6-vm]
+
+TASK [Montar según fstab] ******************************************************
+skipping: [raid6-vm]
+
+PLAY RECAP *********************************************************************
+raid6-vm                   : ok=9    changed=0    unreachable=0    failed=0    skipped=10   rescued=0    ignored=0   
+

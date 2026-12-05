@@ -1,0 +1,10 @@
+# Estado del hipervisor tras el despliegue
+# systemctl is-active/is-enabled raid6-lab; pgrep firecracker; ss -ltn | grep :2226; docker ps -q | wc -l; du -sh /var/lib/raid6-lab; nº de bridges virbr
+active
+enabled
+1777 /usr/local/bin/firecracker --api-sock /opt/firecracker/vms/vm1/api.sock --config-file
+1778 /usr/local/bin/firecracker --api-sock /opt/firecracker/vms/vm2/api.sock --config-file
+LISTEN 0      1                                   127.0.0.1:2226       0.0.0.0:*   
+19
+4.3G	/var/lib/raid6-lab
+0

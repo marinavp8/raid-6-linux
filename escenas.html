@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RAID 6 en acción · QEMU/KVM + Ansible</title>
+<style>
+:root{--bg:#10151c;--panel:#18202b;--line:#2b3646;--txt:#e6edf3;--mut:#8b9bb0;
+--data:#3b82f6;--p:#f59e0b;--q:#a855f7;--ok:#22c55e;--bad:#ef4444;--spare:#64748b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:24px 16px 48px}
+h1{margin:0;font-size:24px}h2{margin:0 0 4px;font-size:19px}
+.sub{color:var(--mut);margin:2px 0 18px}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+button{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 11px;cursor:pointer;font:inherit}
+button[aria-current="true"]{background:var(--data);border-color:var(--data)}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px}
+#desc{color:var(--mut);margin:0 0 16px;min-height:44px}
+#badge{display:inline-block;border-radius:99px;padding:2px 12px;font-weight:600;font-size:13px;margin-bottom:14px;border:1px solid currentColor}
+#disks{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.disk{border:2px solid var(--line);border-radius:10px;padding:8px;text-align:center;transition:border-color .4s,opacity .4s;min-width:0}
+.disk b{display:block;font-family:ui-monospace,monospace}
+.disk small{display:block;color:var(--mut);font-size:12px;min-height:36px}
+.disk.active{border-color:var(--ok)}.disk.spare{border-color:var(--spare);border-style:dashed}
+.disk.bad{border-color:var(--bad);animation:shake .4s 3}
+.disk.out{opacity:.25;border-style:dotted}
+.disk.rebuild{border-color:var(--p)}
+.c{height:26px;margin-top:5px;border-radius:4px;background:#222c3a;font:600 12px/26px ui-monospace,monospace;transition:background .35s,opacity .35s}
+.c.D{background:var(--data)}.c.P{background:var(--p);color:#111}.c.Q{background:var(--q)}
+.c.lost{background:var(--bad);opacity:.55}.c.empty{background:#222c3a;color:var(--mut)}
+@keyframes shake{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}
+.bar{height:10px;background:#222c3a;border-radius:99px;margin:16px 0 4px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--p)}
+#prog{color:var(--mut);font-size:13px;min-height:20px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--mut);font-size:13px;margin-top:10px}
+.legend span::before{content:"";display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;background:var(--k)}
+pre{background:#0a0e13;border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;max-height:420px;font:12.5px/1.45 ui-monospace,monospace}
+.ctl{display:flex;gap:8px;margin:14px 0 0}
+@media(max-width:640px){#disks{grid-template-columns:repeat(3,1fr)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>RAID 6 en acción</h1>
+<p class="sub">VM QEMU/KVM en 192.168.1.16, configurada con Ansible. Las salidas de terminal son las capturadas en <code>evidencias/</code>; el dibujo de bloques es un esquema (reparto left-symmetric de md).</p>
+<nav id="nav"></nav>
+<section>
+<h2 id="title"></h2>
+<p id="desc"></p>
+<span id="badge"></span>
+<div id="disks"></div>
+<div class="bar"><i id="bar"></i></div><div id="prog"></div>
+<div class="legend"><span style="--k:var(--data)">datos</span><span style="--k:var(--p)">paridad P</span><span style="--k:var(--q)">paridad Q</span><span style="--k:var(--bad)">perdido</span></div>
+<div class="ctl"><button id="prev">← Anterior</button><button id="replay">↻ Repetir</button><button id="auto">▶ Reproducir todo</button><button id="next">Siguiente →</button></div>
+</section>
+<h2 style="margin-top:22px">Evidencia real</h2>
+<pre id="out"></pre>
+</main>
+<script>
+const EV = {"01-discos": "# Discos y particiones\n# 2026-12-05 13:54:29 UTC\n$ lsblk -o NAME,SIZE,TYPE,FSTYPE,SERIAL,MOUNTPOINTS -e7\n$ fdisk -l /dev/sd[b-g] | grep -E '^/dev/'\nNAME     SIZE TYPE  FSTYPE            SERIAL     MOUNTPOINTS\nsda       10G disk                    os         \n├─sda1     9G part  ext4                         /\n├─sda14    4M part                               \n├─sda15  106M part  vfat                         /boot/efi\n└─sda16  913M part  ext4                         /boot\nsdb        1G disk                    RAID6DISK1 \n└─sdb1  1023M part  linux_raid_member            \n  └─md0    3G raid6 ext4                         /mnt/raid6\nsdc        1G disk                    RAID6DISK2 \n└─sdc1  1023M part  linux_raid_member            \n  └─md0    3G raid6 ext4                         /mnt/raid6\nsdd        1G disk                    RAID6DISK3 \n└─sdd1  1023M part  linux_raid_member            \n  └─md0    3G raid6 ext4                         /mnt/raid6\nsde        1G disk                    RAID6DISK4 \n└─sde1  1023M part  linux_raid_member            \n  └─md0    3G raid6 ext4                         /mnt/raid6\nsdf        1G disk                    RAID6DISK6 \n└─sdf1  1023M part  linux_raid_member            \n  └─md0    3G raid6 ext4                         /mnt/raid6\nsdg        1G disk                    RAID6DISK5 \n└─sdg1  1023M part                               \nvda      366K disk  iso9660                      \n/dev/sdb1        2048 2097151 2095104 1023M fd Linux raid autodetect\n/dev/sdc1        2048 2097151 2095104 1023M fd Linux raid autodetect\n/dev/sdd1        2048 2097151 2095104 1023M fd Linux raid autodetect\n/dev/sde1        2048 2097151 2095104 1023M fd Linux raid autodetect\n/dev/sdf1        2048 2097151 2095104 1023M fd Linux raid autodetect\n/dev/sdg1        2048 2097151 2095104 1023M fd Linux raid autodetect\n", "02-array": "# RAID 6 recién configurado\n# 2026-12-05 13:54:30 UTC\n$ cat /proc/mdstat\n$ mdadm --detail /dev/md0\n$ mdadm --examine /dev/sdb1\nPersonalities : [raid0] [raid1] [raid6] [raid5] [raid4] [raid10] \nmd0 : active raid6 sdf1[4] sde1[3] sdd1[2] sdc1[1] sdb1[0]\n      3136512 blocks super 1.2 level 6, 512k chunk, algorithm 2 [5/5] [UUUUU]\n      \nunused devices: <none>\n/dev/md0:\n           Version : 1.2\n     Creation Time : Sat Dec  5 13:54:11 2026\n        Raid Level : raid6\n        Array Size : 3136512 (2.99 GiB 3.21 GB)\n     Used Dev Size : 1045504 (1021.00 MiB 1070.60 MB)\n      Raid Devices : 5\n     Total Devices : 5\n       Persistence : Superblock is persistent\n\n       Update Time : Sat Dec  5 13:54:30 2026\n             State : clean \n    Active Devices : 5\n   Working Devices : 5\n    Failed Devices : 0\n     Spare Devices : 0\n\n            Layout : left-symmetric\n        Chunk Size : 512K\n\nConsistency Policy : resync\n\n              Name : raid6-lab:0  (local to host raid6-lab)\n              UUID : e8e04151:6da8d5fa:97b5c30f:17ee7777\n            Events : 17\n\n    Number   Major   Minor   RaidDevice State\n       0       8       17        0      active sync   /dev/sdb1\n       1       8       33        1      active sync   /dev/sdc1\n       2       8       49        2      active sync   /dev/sdd1\n       3       8       65        3      active sync   /dev/sde1\n       4       8       81        4      active sync   /dev/sdf1\n/dev/sdb1:\n          Magic : a92b4efc\n        Version : 1.2\n    Feature Map : 0x0\n     Array UUID : e8e04151:6da8d5fa:97b5c30f:17ee7777\n           Name : raid6-lab:0  (local to host raid6-lab)\n  Creation Time : Sat Dec  5 13:54:11 2026\n     Raid Level : raid6\n   Raid Devices : 5\n\n Avail Dev Size : 2091008 sectors (1021.00 MiB 1070.60 MB)\n     Array Size : 3136512 KiB (2.99 GiB 3.21 GB)\n    Data Offset : 4096 sectors\n   Super Offset : 8 sectors\n   Unused Space : before=4016 sectors, after=0 sectors\n          State : clean\n    Device UUID : 67d5fb70:f738aa4f:85cda01d:bc55ba08\n\n    Update Time : Sat Dec  5 13:54:30 2026\n  Bad Block Log : 512 entries available at offset 16 sectors\n       Checksum : fff88a83 - correct\n         Events : 17\n\n         Layout : left-symmetric\n     Chunk Size : 512K\n\n   Device Role : Active device 0\n   Array State : AAAAA ('A' == active, '.' == missing, 'R' == replacing)\n", "03-datos": "# Sistema de ficheros y datos de prueba\n# 2026-12-05 13:54:32 UTC\n$ df -h /mnt/raid6\n$ echo \"Prueba RAID 6 - redesplus\" > /mnt/raid6/redesplus.txt\n$ dd if=/dev/urandom of=/mnt/raid6/aleatorio.bin bs=1M count=200 status=none\n$ cd /mnt/raid6 && sha256sum redesplus.txt aleatorio.bin | tee /root/raid6.sha256\n$ ls -l /mnt/raid6\n$ cat /mnt/raid6/redesplus.txt\nFilesystem      Size  Used Avail Use% Mounted on\n/dev/md0        2.9G   24K  2.8G   1% /mnt/raid6\nea12f19ba67cab0f52faa51518b46039cbe5d1e583c0dd86d5ba6b816bbbf0ea  redesplus.txt\nefa0bf6787a567fbd114a8c6ca7cb2db18fbab39584e2c3a41d2a6abefcc4e0f  aleatorio.bin\ntotal 204820\n-rw-r--r-- 1 root root 209715200 Dec  5 13:54 aleatorio.bin\ndrwx------ 2 root root     16384 Dec  5 13:54 lost+found\n-rw-r--r-- 1 root root        26 Dec  5 13:54 redesplus.txt\nPrueba RAID 6 - redesplus\n", "04-spare": "# Disco de reserva (hot spare)\n# 2026-12-05 13:54:34 UTC\n$ mdadm --add /dev/md0 /dev/sdg1\n$ mdadm --detail /dev/md0\nmdadm: added /dev/sdg1\n/dev/md0:\n           Version : 1.2\n     Creation Time : Sat Dec  5 13:54:11 2026\n        Raid Level : raid6\n        Array Size : 3136512 (2.99 GiB 3.21 GB)\n     Used Dev Size : 1045504 (1021.00 MiB 1070.60 MB)\n      Raid Devices : 5\n     Total Devices : 6\n       Persistence : Superblock is persistent\n\n       Update Time : Sat Dec  5 13:54:34 2026\n             State : active \n    Active Devices : 5\n   Working Devices : 6\n    Failed Devices : 0\n     Spare Devices : 1\n\n            Layout : left-symmetric\n        Chunk Size : 512K\n\nConsistency Policy : resync\n\n              Name : raid6-lab:0  (local to host raid6-lab)\n              UUID : e8e04151:6da8d5fa:97b5c30f:17ee7777\n            Events : 18\n\n    Number   Major   Minor   RaidDevice State\n       0       8       17        0      active sync   /dev/sdb1\n       1       8       33        1      active sync   /dev/sdc1\n       2       8       49        2      active sync   /dev/sdd1\n       3       8       65        3      active sync   /dev/sde1\n       4       8       81        4      active sync   /dev/sdf1\n\n       5       8       97        -      spare   /dev/sdg1\n", "05-fallo": "# Fallo forzado de /dev/sdd1: entra la reserva /dev/sdg1\n# 2026-12-05 13:54:46 UTC\n$ sysctl -qw dev.raid.speed_limit_min=1000 dev.raid.speed_limit_max=40000\n$ mdadm --manage /dev/md0 --fail /dev/sdd1\n$ sleep 8\n$ cat /proc/mdstat\n$ mdadm --detail /dev/md0\n$ cd /mnt/raid6 && echo 3 > /proc/sys/vm/drop_caches && sha256sum -c /root/raid6.sha256\nmdadm: set /dev/sdd1 faulty in /dev/md0\nPersonalities : [raid0] [raid1] [raid6] [raid5] [raid4] [raid10] \nmd0 : active raid6 sdg1[5] sdf1[4] sde1[3] sdd1[2](F) sdc1[1] sdb1[0]\n      3136512 blocks super 1.2 level 6, 512k chunk, algorithm 2 [5/4] [UU_UU]\n      [======>..............]  recovery = 30.7% (322304/1045504) finish=0.2min speed=46043K/sec\n      \nunused devices: <none>\n/dev/md0:\n           Version : 1.2\n     Creation Time : Sat Dec  5 13:54:11 2026\n        Raid Level : raid6\n        Array Size : 3136512 (2.99 GiB 3.21 GB)\n     Used Dev Size : 1045504 (1021.00 MiB 1070.60 MB)\n      Raid Devices : 5\n     Total Devices : 6\n       Persistence : Superblock is persistent\n\n       Update Time : Sat Dec  5 13:54:42 2026\n             State : clean, degraded, recovering \n    Active Devices : 4\n   Working Devices : 5\n    Failed Devices : 1\n     Spare Devices : 1\n\n            Layout : left-symmetric\n        Chunk Size : 512K\n\nConsistency Policy : resync\n\n    Rebuild Status : 30% complete\n\n              Name : raid6-lab:0  (local to host raid6-lab)\n              UUID : e8e04151:6da8d5fa:97b5c30f:17ee7777\n            Events : 44\n\n    Number   Major   Minor   RaidDevice State\n       0       8       17        0      active sync   /dev/sdb1\n       1       8       33        1      active sync   /dev/sdc1\n       5       8       97        2      spare rebuilding   /dev/sdg1\n       3       8       65        3      active sync   /dev/sde1\n       4       8       81        4      active sync   /dev/sdf1\n\n       2       8       49        -      faulty   /dev/sdd1\nredesplus.txt: OK\naleatorio.bin: OK\n", "06-reconstruido": "# Array reconstruido\n# 2026-12-05 13:54:52 UTC\n$ sysctl -qw dev.raid.speed_limit_max=200000 dev.raid.speed_limit_min=1000\n$ mdadm --wait /dev/md0 || true\n$ cat /proc/mdstat\n$ mdadm --detail /dev/md0\nPersonalities : [raid0] [raid1] [raid6] [raid5] [raid4] [raid10] \nmd0 : active raid6 sdg1[5] sdf1[4] sde1[3] sdd1[2](F) sdc1[1] sdb1[0]\n      3136512 blocks super 1.2 level 6, 512k chunk, algorithm 2 [5/5] [UUUUU]\n      \nunused devices: <none>\n/dev/md0:\n           Version : 1.2\n     Creation Time : Sat Dec  5 13:54:11 2026\n        Raid Level : raid6\n        Array Size : 3136512 (2.99 GiB 3.21 GB)\n     Used Dev Size : 1045504 (1021.00 MiB 1070.60 MB)\n      Raid Devices : 5\n     Total Devices : 6\n       Persistence : Superblock is persistent\n\n       Update Time : Sat Dec  5 13:54:52 2026\n             State : clean \n    Active Devices : 5\n   Working Devices : 5\n    Failed Devices : 1\n     Spare Devices : 0\n\n            Layout : left-symmetric\n        Chunk Size : 512K\n\nConsistency Policy : resync\n\n              Name : raid6-lab:0  (local to host raid6-lab)\n              UUID : e8e04151:6da8d5fa:97b5c30f:17ee7777\n            Events : 73\n\n    Number   Major   Minor   RaidDevice State\n       0       8       17        0      active sync   /dev/sdb1\n       1       8       33        1      active sync   /dev/sdc1\n       5       8       97        2      active sync   /dev/sdg1\n       3       8       65        3      active sync   /dev/sde1\n       4       8       81        4      active sync   /dev/sdf1\n\n       2       8       49        -      faulty   /dev/sdd1\n", "07-reemplazo": "# Retirar /dev/sdd1 y volver a añadirlo como reserva\n# 2026-12-05 13:54:53 UTC\n$ mdadm --manage /dev/md0 --remove /dev/sdd1\n$ mdadm --detail /dev/md0\n$ mdadm --zero-superblock /dev/sdd1\n$ mdadm --manage /dev/md0 --add /dev/sdd1\n$ mdadm --detail /dev/md0\nmdadm: hot removed /dev/sdd1 from /dev/md0\n/dev/md0:\n           Version : 1.2\n     Creation Time : Sat Dec  5 13:54:11 2026\n        Raid Level : raid6\n        Array Size : 3136512 (2.99 GiB 3.21 GB)\n     Used Dev Size : 1045504 (1021.00 MiB 1070.60 MB)\n      Raid Devices : 5\n     Total Devices : 5\n       Persistence : Superblock is persistent\n\n       Update Time : Sat Dec  5 13:54:53 2026\n             State : clean \n    Active Devices : 5\n   Working Devices : 5\n    Failed Devices : 0\n     Spare Devices : 0\n\n            Layout : left-symmetric\n        Chunk Size : 512K\n\nConsistency Policy : resync\n\n              Name : raid6-lab:0  (local to host raid6-lab)\n              UUID : e8e04151:6da8d5fa:97b5c30f:17ee7777\n            Events : 74\n\n    Number   Major   Minor   RaidDevice State\n       0       8       17        0      active sync   /dev/sdb1\n       1       8       33        1      active sync   /dev/sdc1\n       5       8       97        2      active sync   /dev/sdg1\n       3       8       65        3      active sync   /dev/sde1\n       4       8       81        4      active sync   /dev/sdf1\nmdadm: added /dev/sdd1\n/dev/md0:\n           Version : 1.2\n     Creation Time : Sat Dec  5 13:54:11 2026\n        Raid Level : raid6\n        Array Size : 3136512 (2.99 GiB 3.21 GB)\n     Used Dev Size : 1045504 (1021.00 MiB 1070.60 MB)\n      Raid Devices : 5\n     Total Devices : 6\n       Persistence : Superblock is persistent\n\n       Update Time : Sat Dec  5 13:54:53 2026\n             State : clean \n    Active Devices : 5\n   Working Devices : 6\n    Failed Devices : 0\n     Spare Devices : 1\n\n            Layout : left-symmetric\n        Chunk Size : 512K\n\nConsistency Policy : resync\n\n              Name : raid6-lab:0  (local to host raid6-lab)\n              UUID : e8e04151:6da8d5fa:97b5c30f:17ee7777\n            Events : 75\n\n    Number   Major   Minor   RaidDevice State\n       0       8       17        0      active sync   /dev/sdb1\n       1       8       33        1      active sync   /dev/sdc1\n       5       8       97        2      active sync   /dev/sdg1\n       3       8       65        3      active sync   /dev/sde1\n       4       8       81        4      active sync   /dev/sdf1\n\n       6       8       49        -      spare   /dev/sdd1\n", "08-doble-fallo": "# Extra: dos fallos simultáneos sin perder datos\n# 2026-12-05 13:55:12 UTC\n$ sysctl -qw dev.raid.speed_limit_max=10000\n$ S=$(mdadm --detail /dev/md0 | awk 'NF>2 && $(NF-1)==\"spare\" {print $NF}'); mdadm /dev/md0 --remove $S\n$ F=$(mdadm --detail /dev/md0 | awk '/active sync/ {print $NF}' | sort | head -2); echo \"Fallan:\" $F\n$ mdadm /dev/md0 --fail $F\n$ mdadm --detail /dev/md0\n$ cat /proc/mdstat\n$ echo 3 > /proc/sys/vm/drop_caches; (cd /mnt/raid6 && sha256sum -c /root/raid6.sha256)\n$ mdadm /dev/md0 --remove $F\n$ for d in $F; do mdadm --zero-superblock $d; mdadm /dev/md0 --add $d; done\n$ mdadm /dev/md0 --add $S || (mdadm --zero-superblock $S && mdadm /dev/md0 --add $S)\n$ sysctl -qw dev.raid.speed_limit_max=200000\n$ mdadm --wait /dev/md0 || true\n$ mdadm --detail /dev/md0\nmdadm: hot removed /dev/sdd1 from /dev/md0\nFallan: /dev/sdb1 /dev/sdc1\nmdadm: set /dev/sdb1 faulty in /dev/md0\nmdadm: set /dev/sdc1 faulty in /dev/md0\n/dev/md0:\n           Version : 1.2\n     Creation Time : Sat Dec  5 13:54:11 2026\n        Raid Level : raid6\n        Array Size : 3136512 (2.99 GiB 3.21 GB)\n     Used Dev Size : 1045504 (1021.00 MiB 1070.60 MB)\n      Raid Devices : 5\n     Total Devices : 5\n       Persistence : Superblock is persistent\n\n       Update Time : Sat Dec  5 13:54:54 2026\n             State : clean, degraded \n    Active Devices : 3\n   Working Devices : 3\n    Failed Devices : 2\n     Spare Devices : 0\n\n            Layout : left-symmetric\n        Chunk Size : 512K\n\nConsistency Policy : resync\n\n              Name : raid6-lab:0  (local to host raid6-lab)\n              UUID : e8e04151:6da8d5fa:97b5c30f:17ee7777\n            Events : 78\n\n    Number   Major   Minor   RaidDevice State\n       0       8       17        0      faulty   /dev/sdb1\n       1       8       33        1      faulty   /dev/sdc1\n       5       8       97        2      active sync   /dev/sdg1\n       3       8       65        3      active sync   /dev/sde1\n       4       8       81        4      active sync   /dev/sdf1\nPersonalities : [raid0] [raid1] [raid6] [raid5] [raid4] [raid10] \nmd0 : active raid6 sdg1[5] sdf1[4] sde1[3] sdc1[1](F) sdb1[0](F)\n      3136512 blocks super 1.2 level 6, 512k chunk, algorithm 2 [5/3] [__UUU]\n      \nunused devices: <none>\nredesplus.txt: OK\naleatorio.bin: OK\nmdadm: hot removed /dev/sdb1 from /dev/md0\nmdadm: hot removed /dev/sdc1 from /dev/md0\nmdadm: added /dev/sdb1\nmdadm: added /dev/sdc1\nmdadm: added /dev/sdd1\n/dev/md0:\n           Version : 1.2\n     Creation Time : Sat Dec  5 13:54:11 2026\n        Raid Level : raid6\n        Array Size : 3136512 (2.99 GiB 3.21 GB)\n     Used Dev Size : 1045504 (1021.00 MiB 1070.60 MB)\n      Raid Devices : 5\n     Total Devices : 6\n       Persistence : Superblock is persistent\n\n       Update Time : Sat Dec  5 13:55:08 2026\n             State : clean \n    Active Devices : 5\n   Working Devices : 6\n    Failed Devices : 0\n     Spare Devices : 1\n\n            Layout : left-symmetric\n        Chunk Size : 512K\n\nConsistency Policy : resync\n\n              Name : raid6-lab:0  (local to host raid6-lab)\n              UUID : e8e04151:6da8d5fa:97b5c30f:17ee7777\n            Events : 112\n\n    Number   Major   Minor   RaidDevice State\n       6       8       17        0      active sync   /dev/sdb1\n       7       8       33        1      active sync   /dev/sdc1\n       5       8       97        2      active sync   /dev/sdg1\n       3       8       65        3      active sync   /dev/sde1\n       4       8       81        4      active sync   /dev/sdf1\n\n       8       8       49        -      spare   /dev/sdd1\n", "09-reinicio": "# El RAID se monta solo tras reiniciar\n# 2026-12-05 13:55:33 UTC\n$ uptime\n$ cat /proc/mdstat\n$ findmnt /mnt/raid6\n$ grep md0 /etc/fstab\n$ grep -A3 'RAID6 ANSIBLE' /etc/mdadm/mdadm.conf\n$ cd /mnt/raid6 && sha256sum -c /root/raid6.sha256\n$ mdadm --detail /dev/md0\n 13:55:32 up 0 min,  1 user,  load average: 0.15, 0.03, 0.01\nPersonalities : [raid6] [raid5] [raid4] [raid0] [raid1] [raid10] \nmd0 : active raid6 sdd1[8](S) sdg1[4] sdb1[6] sde1[3] sdc1[7] sdf1[5]\n      3136512 blocks super 1.2 level 6, 512k chunk, algorithm 2 [5/5] [UUUUU]\n      \nunused devices: <none>\nTARGET     SOURCE   FSTYPE OPTIONS\n/mnt/raid6 /dev/md0 ext4   rw,relatime,stripe=384\n/dev/md0 /mnt/raid6 ext4 defaults,nofail 0 0\n# BEGIN RAID6 ANSIBLE\nARRAY /dev/md0 metadata=1.2 UUID=e8e04151:6da8d5fa:97b5c30f:17ee7777\n# END RAID6 ANSIBLE\nredesplus.txt: OK\naleatorio.bin: OK\n/dev/md0:\n           Version : 1.2\n     Creation Time : Sat Dec  5 13:54:11 2026\n        Raid Level : raid6\n        Array Size : 3136512 (2.99 GiB 3.21 GB)\n     Used Dev Size : 1045504 (1021.00 MiB 1070.60 MB)\n      Raid Devices : 5\n     Total Devices : 6\n       Persistence : Superblock is persistent\n\n       Update Time : Sat Dec  5 13:55:24 2026\n             State : clean \n    Active Devices : 5\n   Working Devices : 6\n    Failed Devices : 0\n     Spare Devices : 1\n\n            Layout : left-symmetric\n        Chunk Size : 512K\n\nConsistency Policy : resync\n\n              Name : raid6-lab:0  (local to host raid6-lab)\n              UUID : e8e04151:6da8d5fa:97b5c30f:17ee7777\n            Events : 115\n\n    Number   Major   Minor   RaidDevice State\n       6       8       17        0      active sync   /dev/sdb1\n       7       8       33        1      active sync   /dev/sdc1\n       5       8       81        2      active sync   /dev/sdf1\n       3       8       65        3      active sync   /dev/sde1\n       4       8       97        4      active sync   /dev/sdg1\n\n       8       8       49        -      spare   /dev/sdd1\n", "10-host": "# Estado del hipervisor tras el despliegue\n# systemctl is-active/is-enabled raid6-lab; pgrep firecracker; ss -ltn | grep :2226; docker ps -q | wc -l; du -sh /var/lib/raid6-lab; nº de bridges virbr\nactive\nenabled\n1777 /usr/local/bin/firecracker --api-sock /opt/firecracker/vms/vm1/api.sock --config-file\n1778 /usr/local/bin/firecracker --api-sock /opt/firecracker/vms/vm2/api.sock --config-file\nLISTEN 0      1                                   127.0.0.1:2226       0.0.0.0:*   \n19\n4.3G\t/var/lib/raid6-lab\n0\n"};
+const NAMES = ['sdb','sdc','sdd','sde','sdf','sdg'], STRIPES = 5;
+const $ = id => document.getElementById(id);
+// md left-symmetric, 5 miembros: P rota hacia atrás, Q va a continuación
+function cell(stripe, slot){
+  const p = 4 - (stripe % 5), q = (p+1)%5;
+  if(slot===p) return ['P','P'+stripe];
+  if(slot===q) return ['Q','Q'+stripe];
+  return ['D','D'+(stripe*3 + (slot-p-2+10)%5)];
+}
+// estado de un disco: [clase, etiqueta, hueco en el array | null, contenido]
+const A = (n,t='active sync') => ['active',t,n,'full'];
+const base = () => [A(0),A(1),A(2),A(3),A(4),['spare','sin usar',null,'none']];
+const SPARE = ['spare','spare',null,'none'];
+const rebuilt = () => [A(0),A(1),['out','retirado',null,'none'],A(3),A(4),A(2)];
+
+const SC = [
+ {t:'1 · Seis discos virtuales',ev:'01-discos',b:['Sin array','spare'],
+  d:'QEMU presenta a la VM seis discos de 1 GiB (sdb…sdg) además del disco del sistema (sda).',
+  s:()=>NAMES.map(()=>['','disco 1 GiB vacío',null,'none'])},
+ {t:'2 · Particiones tipo fd',ev:'01-discos',b:['Particionado','spare'],
+  d:'fdisk crea una primaria tipo «fd · Linux raid autodetect» en sdb y sfdisk copia la tabla al resto.',
+  s:()=>NAMES.map(n=>['active',n+'1 · tipo fd',null,'none']), stagger:true},
+ {t:'3 · Creación del RAID 6',ev:'02-array',b:['clean','ok'],
+  d:'mdadm une sdb1…sdf1 en /dev/md0. Cada franja lleva 3 bloques de datos y 2 paridades (P y Q) que rotan. 5 × 1 GiB → 3 GiB útiles.',
+  s:base, fill:true},
+ {t:'4 · ext4, montaje y datos',ev:'03-datos',b:['clean · montado en /mnt/raid6','ok'],
+  d:'Se formatea md0 con ext4, se monta y se escriben redesplus.txt y 200 MiB aleatorios con su SHA-256.',s:base},
+ {t:'5 · Disco de reserva',ev:'04-spare',b:['clean · 1 spare','ok'],
+  d:'sdg1 se añade como hot spare: no guarda nada hasta que otro disco falle.',s:()=>base().map((x,i)=>i===5?SPARE:x)},
+ {t:'6 · Falla sdd1: reconstrucción automática',ev:'05-fallo',b:['clean, degraded, recovering','bad'],
+  d:'Se marca sdd1 como defectuoso. sdg1 ocupa su hueco y md recalcula sus bloques. Los checksums siguen siendo correctos durante el proceso.',
+  s:()=>[A(0),A(1),['bad','faulty (F)',2,'lost'],A(3),A(4),['rebuild','spare rebuilding',2,'rebuild']],
+  progress:'Reconstruyendo sdg1',end:{b:['clean · [UUUUU]','ok'],ev:'06-reconstruido',s:()=>[A(0),A(1),['bad','faulty (F)',null,'none'],A(3),A(4),A(2)]}},
+ {t:'7 · Sustituir el disco fallado',ev:'07-reemplazo',b:['clean · 1 spare','ok'],
+  d:'sdd1 se retira (--remove), se limpia su superbloque y vuelve a añadirse: ahora es él la reserva.',
+  s:rebuilt, then:()=>[A(0),A(1),SPARE,A(3),A(4),A(2)]},
+ {t:'8 · Extra: dos fallos a la vez',ev:'08-doble-fallo',b:['degraded · [__UUU] · datos íntegros','bad'],
+  d:'Sin reserva, fallan sdb1 y sdc1. Con 3 de 5 discos los datos se siguen leyendo (checksums OK). Un tercer fallo ya perdería el array.',
+  s:()=>[['bad','faulty (F)',0,'lost'],['bad','faulty (F)',1,'lost'],['out','retirado',null,'none'],A(3),A(4),A(2)],
+  progress:'Reponiendo sdb1 y sdc1',end:{b:['clean · [UUUUU] · 1 spare','ok'],s:()=>[A(0),A(1),SPARE,A(3),A(4),A(2)]}},
+ {t:'9 · Reinicio: persiste',ev:'09-reinicio',b:['clean · automontado','ok'],
+  d:'Gracias a mdadm.conf, initramfs y fstab, md0 se ensambla y monta solo. Las letras sdf/sdg se intercambiaron al arrancar: md identifica los discos por superbloque, no por nombre.',
+  s:()=>[A(0),A(1),SPARE,A(3),['active','active sync',2,'full'],['active','active sync',4,'full']]},
+];
+
+let cur=0, timers=[], auto=null;
+const later=(f,ms)=>timers.push(setTimeout(f,ms));
+function badge([t,k]){const b=$('badge');b.textContent=t;b.style.color=`var(--${k})`}
+function draw(states, o={}){
+  $('disks').innerHTML='';
+  states.forEach(([cls,label,slot,content],i)=>{
+    const d=document.createElement('div');d.className='disk '+cls;
+    d.innerHTML=`<b>${NAMES[i]}</b><small>${label}${slot!==null&&content!=='none'?'<br>hueco '+slot:''}</small>`;
+    for(let s=0;s<STRIPES;s++){
+      const c=document.createElement('div');c.className='c empty';c.textContent='·';
+      if(slot!==null&&content!=='none'){
+        const [k,txt]=cell(s,slot);
+        const show=()=>{c.className='c '+k;c.textContent=txt};
+        if(content==='lost'){c.className='c lost';c.textContent='✕'}
+        else if(content==='rebuild') later(show,700+s*850);
+        else if(o.fill) later(show,150+s*350+i*60);
+        else show();
+      }
+      d.appendChild(c);
+    }
+    if(o.stagger){d.style.opacity=0;later(()=>d.style.opacity=1,i*220)}
+    $('disks').appendChild(d);
+  });
+}
+function go(n){
+  timers.forEach(clearTimeout);timers=[];
+  cur=(n+SC.length)%SC.length;const sc=SC[cur];
+  $('title').textContent=sc.t;$('desc').textContent=sc.d;badge(sc.b);
+  $('out').textContent=EV[sc.ev];$('out').scrollTop=0;
+  [...$('nav').children].forEach((b,i)=>b.setAttribute('aria-current',i===cur));
+  const bar=$('bar');bar.style.transition='none';bar.style.width='0';$('prog').textContent='';
+  draw(sc.s(),sc);
+  if(sc.progress){
+    for(let p=0;p<=100;p+=4) later(()=>{bar.style.width=p+'%';$('prog').textContent=`${sc.progress}: ${p}% (animación)`},p*48);
+    later(()=>{draw(sc.end.s());badge(sc.end.b);if(sc.end.ev){$('out').textContent=EV[sc.ev]+'\n\n'+EV[sc.end.ev]}},5200);
+  }
+  if(sc.then) later(()=>draw(sc.then()),1800);
+}
+function stop(){clearInterval(auto);auto=null;$('auto').textContent='▶ Reproducir todo'}
+SC.forEach((s,i)=>{const b=document.createElement('button');b.textContent=i+1;b.title=s.t;b.onclick=()=>{stop();go(i)};$('nav').appendChild(b)});
+$('prev').onclick=()=>{stop();go(cur-1)};$('next').onclick=()=>{stop();go(cur+1)};$('replay').onclick=()=>{stop();go(cur)};
+$('auto').onclick=()=>{if(auto)return stop();go(0);$('auto').textContent='⏸ Pausar';auto=setInterval(()=>cur===SC.length-1?stop():go(cur+1),7500)};
+addEventListener('keydown',e=>{if(e.key==='ArrowRight'){stop();go(cur+1)}if(e.key==='ArrowLeft'){stop();go(cur-1)}});
+go(Math.max(0,(parseInt(location.hash.slice(1))||1)-1));
+</script>
+</body>
+</html>

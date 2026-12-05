@@ -1,0 +1,24 @@
+---
+# Borra la VM y sus discos. No desinstala paquetes.
+- name: Eliminar el laboratorio
+  hosts: hipervisor
+  become: true
+  tasks:
+    - name: Parar y deshabilitar la VM
+      ansible.builtin.systemd:
+        name: "{{ vm_name }}"
+        state: stopped
+        enabled: false
+      failed_when: false
+
+    - name: Borrar unidad y ficheros
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "/etc/systemd/system/{{ vm_name }}.service"
+        - "{{ vm_dir }}"
+
+    - name: Recargar systemd
+      ansible.builtin.systemd:
+        daemon_reload: true

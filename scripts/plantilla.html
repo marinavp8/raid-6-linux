@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RAID 6 en acción · QEMU/KVM + Ansible</title>
+<style>
+:root{--bg:#10151c;--panel:#18202b;--line:#2b3646;--txt:#e6edf3;--mut:#8b9bb0;
+--data:#3b82f6;--p:#f59e0b;--q:#a855f7;--ok:#22c55e;--bad:#ef4444;--spare:#64748b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:24px 16px 48px}
+h1{margin:0;font-size:24px}h2{margin:0 0 4px;font-size:19px}
+.sub{color:var(--mut);margin:2px 0 18px}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+button{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 11px;cursor:pointer;font:inherit}
+button[aria-current="true"]{background:var(--data);border-color:var(--data)}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px}
+#desc{color:var(--mut);margin:0 0 16px;min-height:44px}
+#badge{display:inline-block;border-radius:99px;padding:2px 12px;font-weight:600;font-size:13px;margin-bottom:14px;border:1px solid currentColor}
+#disks{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.disk{border:2px solid var(--line);border-radius:10px;padding:8px;text-align:center;transition:border-color .4s,opacity .4s;min-width:0}
+.disk b{display:block;font-family:ui-monospace,monospace}
+.disk small{display:block;color:var(--mut);font-size:12px;min-height:36px}
+.disk.active{border-color:var(--ok)}.disk.spare{border-color:var(--spare);border-style:dashed}
+.disk.bad{border-color:var(--bad);animation:shake .4s 3}
+.disk.out{opacity:.25;border-style:dotted}
+.disk.rebuild{border-color:var(--p)}
+.c{height:26px;margin-top:5px;border-radius:4px;background:#222c3a;font:600 12px/26px ui-monospace,monospace;transition:background .35s,opacity .35s}
+.c.D{background:var(--data)}.c.P{background:var(--p);color:#111}.c.Q{background:var(--q)}
+.c.lost{background:var(--bad);opacity:.55}.c.empty{background:#222c3a;color:var(--mut)}
+@keyframes shake{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}
+.bar{height:10px;background:#222c3a;border-radius:99px;margin:16px 0 4px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--p)}
+#prog{color:var(--mut);font-size:13px;min-height:20px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--mut);font-size:13px;margin-top:10px}
+.legend span::before{content:"";display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;background:var(--k)}
+pre{background:#0a0e13;border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;max-height:420px;font:12.5px/1.45 ui-monospace,monospace}
+.ctl{display:flex;gap:8px;margin:14px 0 0}
+@media(max-width:640px){#disks{grid-template-columns:repeat(3,1fr)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>RAID 6 en acción</h1>
+<p class="sub">VM QEMU/KVM en 192.168.1.16, configurada con Ansible. Las salidas de terminal son las capturadas en <code>evidencias/</code>; el dibujo de bloques es un esquema (reparto left-symmetric de md).</p>
+<nav id="nav"></nav>
+<section>
+<h2 id="title"></h2>
+<p id="desc"></p>
+<span id="badge"></span>
+<div id="disks"></div>
+<div class="bar"><i id="bar"></i></div><div id="prog"></div>
+<div class="legend"><span style="--k:var(--data)">datos</span><span style="--k:var(--p)">paridad P</span><span style="--k:var(--q)">paridad Q</span><span style="--k:var(--bad)">perdido</span></div>
+<div class="ctl"><button id="prev">← Anterior</button><button id="replay">↻ Repetir</button><button id="auto">▶ Reproducir todo</button><button id="next">Siguiente →</button></div>
+</section>
+<h2 style="margin-top:22px">Evidencia real</h2>
+<pre id="out"></pre>
+</main>
+<script>
+const EV = __EVIDENCIAS__;
+const NAMES = ['sdb','sdc','sdd','sde','sdf','sdg'], STRIPES = 5;
+const $ = id => document.getElementById(id);
+// md left-symmetric, 5 miembros: P rota hacia atrás, Q va a continuación
+function cell(stripe, slot){
+  const p = 4 - (stripe % 5), q = (p+1)%5;
+  if(slot===p) return ['P','P'+stripe];
+  if(slot===q) return ['Q','Q'+stripe];
+  return ['D','D'+(stripe*3 + (slot-p-2+10)%5)];
+}
+// estado de un disco: [clase, etiqueta, hueco en el array | null, contenido]
+const A = (n,t='active sync') => ['active',t,n,'full'];
+const base = () => [A(0),A(1),A(2),A(3),A(4),['spare','sin usar',null,'none']];
+const SPARE = ['spare','spare',null,'none'];
+const rebuilt = () => [A(0),A(1),['out','retirado',null,'none'],A(3),A(4),A(2)];
+
+const SC = [
+ {t:'1 · Seis discos virtuales',ev:'01-discos',b:['Sin array','spare'],
+  d:'QEMU presenta a la VM seis discos de 1 GiB (sdb…sdg) además del disco del sistema (sda).',
+  s:()=>NAMES.map(()=>['','disco 1 GiB vacío',null,'none'])},
+ {t:'2 · Particiones tipo fd',ev:'01-discos',b:['Particionado','spare'],
+  d:'fdisk crea una primaria tipo «fd · Linux raid autodetect» en sdb y sfdisk copia la tabla al resto.',
+  s:()=>NAMES.map(n=>['active',n+'1 · tipo fd',null,'none']), stagger:true},
+ {t:'3 · Creación del RAID 6',ev:'02-array',b:['clean','ok'],
+  d:'mdadm une sdb1…sdf1 en /dev/md0. Cada franja lleva 3 bloques de datos y 2 paridades (P y Q) que rotan. 5 × 1 GiB → 3 GiB útiles.',
+  s:base, fill:true},
+ {t:'4 · ext4, montaje y datos',ev:'03-datos',b:['clean · montado en /mnt/raid6','ok'],
+  d:'Se formatea md0 con ext4, se monta y se escriben redesplus.txt y 200 MiB aleatorios con su SHA-256.',s:base},
+ {t:'5 · Disco de reserva',ev:'04-spare',b:['clean · 1 spare','ok'],
+  d:'sdg1 se añade como hot spare: no guarda nada hasta que otro disco falle.',s:()=>base().map((x,i)=>i===5?SPARE:x)},
+ {t:'6 · Falla sdd1: reconstrucción automática',ev:'05-fallo',b:['clean, degraded, recovering','bad'],
+  d:'Se marca sdd1 como defectuoso. sdg1 ocupa su hueco y md recalcula sus bloques. Los checksums siguen siendo correctos durante el proceso.',
+  s:()=>[A(0),A(1),['bad','faulty (F)',2,'lost'],A(3),A(4),['rebuild','spare rebuilding',2,'rebuild']],
+  progress:'Reconstruyendo sdg1',end:{b:['clean · [UUUUU]','ok'],ev:'06-reconstruido',s:()=>[A(0),A(1),['bad','faulty (F)',null,'none'],A(3),A(4),A(2)]}},
+ {t:'7 · Sustituir el disco fallado',ev:'07-reemplazo',b:['clean · 1 spare','ok'],
+  d:'sdd1 se retira (--remove), se limpia su superbloque y vuelve a añadirse: ahora es él la reserva.',
+  s:rebuilt, then:()=>[A(0),A(1),SPARE,A(3),A(4),A(2)]},
+ {t:'8 · Extra: dos fallos a la vez',ev:'08-doble-fallo',b:['degraded · [__UUU] · datos íntegros','bad'],
+  d:'Sin reserva, fallan sdb1 y sdc1. Con 3 de 5 discos los datos se siguen leyendo (checksums OK). Un tercer fallo ya perdería el array.',
+  s:()=>[['bad','faulty (F)',0,'lost'],['bad','faulty (F)',1,'lost'],['out','retirado',null,'none'],A(3),A(4),A(2)],
+  progress:'Reponiendo sdb1 y sdc1',end:{b:['clean · [UUUUU] · 1 spare','ok'],s:()=>[A(0),A(1),SPARE,A(3),A(4),A(2)]}},
+ {t:'9 · Reinicio: persiste',ev:'09-reinicio',b:['clean · automontado','ok'],
+  d:'Gracias a mdadm.conf, initramfs y fstab, md0 se ensambla y monta solo. Las letras sdf/sdg se intercambiaron al arrancar: md identifica los discos por superbloque, no por nombre.',
+  s:()=>[A(0),A(1),SPARE,A(3),['active','active sync',2,'full'],['active','active sync',4,'full']]},
+];
+
+let cur=0, timers=[], auto=null;
+const later=(f,ms)=>timers.push(setTimeout(f,ms));
+function badge([t,k]){const b=$('badge');b.textContent=t;b.style.color=`var(--${k})`}
+function draw(states, o={}){
+  $('disks').innerHTML='';
+  states.forEach(([cls,label,slot,content],i)=>{
+    const d=document.createElement('div');d.className='disk '+cls;
+    d.innerHTML=`<b>${NAMES[i]}</b><small>${label}${slot!==null&&content!=='none'?'<br>hueco '+slot:''}</small>`;
+    for(let s=0;s<STRIPES;s++){
+      const c=document.createElement('div');c.className='c empty';c.textContent='·';
+      if(slot!==null&&content!=='none'){
+        const [k,txt]=cell(s,slot);
+        const show=()=>{c.className='c '+k;c.textContent=txt};
+        if(content==='lost'){c.className='c lost';c.textContent='✕'}
+        else if(content==='rebuild') later(show,700+s*850);
+        else if(o.fill) later(show,150+s*350+i*60);
+        else show();
+      }
+      d.appendChild(c);
+    }
+    if(o.stagger){d.style.opacity=0;later(()=>d.style.opacity=1,i*220)}
+    $('disks').appendChild(d);
+  });
+}
+function go(n){
+  timers.forEach(clearTimeout);timers=[];
+  cur=(n+SC.length)%SC.length;const sc=SC[cur];
+  $('title').textContent=sc.t;$('desc').textContent=sc.d;badge(sc.b);
+  $('out').textContent=EV[sc.ev];$('out').scrollTop=0;
+  [...$('nav').children].forEach((b,i)=>b.setAttribute('aria-current',i===cur));
+  const bar=$('bar');bar.style.transition='none';bar.style.width='0';$('prog').textContent='';
+  draw(sc.s(),sc);
+  if(sc.progress){
+    for(let p=0;p<=100;p+=4) later(()=>{bar.style.width=p+'%';$('prog').textContent=`${sc.progress}: ${p}% (animación)`},p*48);
+    later(()=>{draw(sc.end.s());badge(sc.end.b);if(sc.end.ev){$('out').textContent=EV[sc.ev]+'\n\n'+EV[sc.end.ev]}},5200);
+  }
+  if(sc.then) later(()=>draw(sc.then()),1800);
+}
+function stop(){clearInterval(auto);auto=null;$('auto').textContent='▶ Reproducir todo'}
+SC.forEach((s,i)=>{const b=document.createElement('button');b.textContent=i+1;b.title=s.t;b.onclick=()=>{stop();go(i)};$('nav').appendChild(b)});
+$('prev').onclick=()=>{stop();go(cur-1)};$('next').onclick=()=>{stop();go(cur+1)};$('replay').onclick=()=>{stop();go(cur)};
+$('auto').onclick=()=>{if(auto)return stop();go(0);$('auto').textContent='⏸ Pausar';auto=setInterval(()=>cur===SC.length-1?stop():go(cur+1),7500)};
+addEventListener('keydown',e=>{if(e.key==='ArrowRight'){stop();go(cur+1)}if(e.key==='ArrowLeft'){stop();go(cur-1)}});
+go(Math.max(0,(parseInt(location.hash.slice(1))||1)-1));
+</script>
+</body>
+</html>

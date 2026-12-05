@@ -1,0 +1,110 @@
+---
+- name: Crear el RAID 6, el sistema de ficheros y persistirlo
+  hosts: raidvm
+  become: true
+  vars:
+    disks: "{{ raid_members + [raid_spare] }}"
+  tasks:
+    - name: Instalar mdadm
+      ansible.builtin.apt:
+        name: mdadm
+        state: present
+        update_cache: true
+
+    - name: ¿Existe ya el array?
+      ansible.builtin.stat:
+        path: "{{ raid_device }}"
+      register: md
+
+    - name: Crear particiones y array (solo la primera vez)
+      when: not md.stat.exists
+      block:
+        - name: Leer serie de cada disco
+          ansible.builtin.command: lsblk -dno SERIAL /dev/{{ item }}
+          loop: "{{ disks }}"
+          register: serials
+          changed_when: false
+
+        - name: Seguridad - sdb..sdg deben ser los discos de datos y estar vacíos
+          ansible.builtin.shell: |
+            set -e
+            lsblk -dno SERIAL /dev/{{ item }} | grep -q '^RAID6DISK'
+            ! blkid -p /dev/{{ item }} | grep -q 'TYPE='
+          loop: "{{ disks }}"
+          changed_when: false
+
+        - name: "Partición primaria tipo fd en el primer disco (fdisk: n p 1 t fd w)"
+          ansible.builtin.shell: >
+            printf 'n\np\n1\n\n\nt\nfd\nw\n' | fdisk /dev/{{ disks[0] }}
+
+        - name: Copiar la tabla de particiones al resto con sfdisk
+          ansible.builtin.shell: sfdisk -d /dev/{{ disks[0] }} | sfdisk /dev/{{ item }}
+          loop: "{{ disks[1:] }}"
+
+        - name: Esperar a udev
+          ansible.builtin.command: udevadm settle
+
+        - name: Crear el RAID {{ raid_level }}
+          ansible.builtin.command: >
+            mdadm --create --verbose {{ raid_device }} --level={{ raid_level }}
+            --raid-devices={{ raid_members | length }}
+            {% for d in raid_members %}/dev/{{ d }}1 {% endfor %}
+          args:
+            creates: "{{ raid_device }}"
+
+    - name: Esperar a que termine la sincronización inicial
+      ansible.builtin.command: mdadm --wait {{ raid_device }}
+      register: wait
+      changed_when: false
+      failed_when: wait.rc not in [0, 1]
+
+    - name: ¿Tiene ya sistema de ficheros?
+      ansible.builtin.command: blkid -s TYPE -o value {{ raid_device }}
+      register: fstype
+      changed_when: false
+      failed_when: false
+
+    - name: Crear ext4
+      ansible.builtin.command: mkfs.ext4 {{ raid_device }}
+      when: fstype.stdout == ""
+
+    - name: Punto de montaje
+      ansible.builtin.file:
+        path: "{{ raid_mount }}"
+        state: directory
+        mode: "0755"
+
+    - name: Obtener la línea ARRAY
+      ansible.builtin.command: mdadm --detail --scan
+      register: scan
+      changed_when: false
+
+    - name: Guardar el array en /etc/mdadm/mdadm.conf
+      ansible.builtin.blockinfile:
+        path: /etc/mdadm/mdadm.conf
+        # sin spares=N: el recambio se añade después
+        block: "{{ scan.stdout | regex_replace(' spares=\\d+', '') }}"
+        marker: "# {mark} RAID6 ANSIBLE"
+      register: conf
+
+    - name: Actualizar initramfs
+      ansible.builtin.command: update-initramfs -u
+      when: conf.changed
+
+    - name: Entrada en /etc/fstab
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: "^{{ raid_device }}\\s"
+        line: "{{ raid_device }} {{ raid_mount }} ext4 defaults,nofail 0 0"
+      register: fstab
+
+    - name: Recargar systemd si cambió fstab
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: fstab.changed
+
+    - name: Montar según fstab
+      ansible.builtin.command: mount {{ raid_mount }}
+      when: ansible_mounts | selectattr('mount', 'equalto', raid_mount) | list | length == 0
+      register: mnt
+      failed_when: mnt.rc != 0 and 'already mounted' not in mnt.stderr

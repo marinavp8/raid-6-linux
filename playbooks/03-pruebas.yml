@@ -1,0 +1,140 @@
+---
+- name: Probar el funcionamiento del RAID 6 y recoger evidencias
+  hosts: raidvm
+  become: true
+  tasks:
+    - name: 01 - discos y particiones
+      include_tasks: tasks/evidencia.yml
+      vars:
+        nombre: 01-discos
+        titulo: Discos y particiones
+        cmd: |
+          lsblk -o NAME,SIZE,TYPE,FSTYPE,SERIAL,MOUNTPOINTS -e7
+          fdisk -l /dev/sd[b-g] | grep -E '^/dev/'
+
+    - name: 02 - estado del array
+      include_tasks: tasks/evidencia.yml
+      vars:
+        nombre: 02-array
+        titulo: RAID 6 recién configurado
+        cmd: |
+          cat /proc/mdstat
+          mdadm --detail {{ raid_device }}
+          mdadm --examine /dev/sdb1
+
+    - name: 03 - escribir datos y checksums
+      include_tasks: tasks/evidencia.yml
+      vars:
+        nombre: 03-datos
+        titulo: Sistema de ficheros y datos de prueba
+        cmd: |
+          df -h {{ raid_mount }}
+          echo "Prueba RAID 6 - redesplus" > {{ raid_mount }}/redesplus.txt
+          dd if=/dev/urandom of={{ raid_mount }}/aleatorio.bin bs=1M count=200 status=none
+          cd {{ raid_mount }} && sha256sum redesplus.txt aleatorio.bin | tee /root/raid6.sha256
+          ls -l {{ raid_mount }}
+          cat {{ raid_mount }}/redesplus.txt
+
+    - name: Leer miembros actuales
+      ansible.builtin.shell: |
+        mdadm --detail {{ raid_device }} | awk '/spare/ && !/rebuilding/ && $NF ~ "^/dev/" {print $NF}'
+      register: spares
+      changed_when: false
+
+    - name: Añadir el disco de reserva si no hay ninguno
+      include_tasks: tasks/evidencia.yml
+      vars:
+        nombre: 04-spare
+        titulo: Disco de reserva (hot spare)
+        cmd: |
+          mdadm --add {{ raid_device }} /dev/{{ raid_spare }}1
+          mdadm --detail {{ raid_device }}
+      when: spares.stdout == ""
+
+    - name: Elegir el disco que va a fallar y la reserva que entrará
+      ansible.builtin.shell: |
+        mdadm --detail {{ raid_device }} | awk '/active sync/ {print $NF}' | sort | sed -n '3p'
+        mdadm --detail {{ raid_device }} | awk 'NF>2 && $(NF-1)=="spare" {print $NF}' | head -1
+      register: sel
+      changed_when: false
+
+    - name: Fijar variables
+      ansible.builtin.set_fact:
+        victima: "{{ sel.stdout_lines[0] }}"
+        reserva: "{{ sel.stdout_lines[1] }}"
+
+    - name: 05 - fallo de un disco y reconstrucción automática
+      include_tasks: tasks/evidencia.yml
+      vars:
+        nombre: 05-fallo
+        titulo: "Fallo forzado de {{ victima }}: entra la reserva {{ reserva }}"
+        # Se frena la reconstrucción para poder capturarla a medias
+        cmd: |
+          sysctl -qw dev.raid.speed_limit_min=1000 dev.raid.speed_limit_max=40000
+          mdadm --manage {{ raid_device }} --fail {{ victima }}
+          sleep 8
+          cat /proc/mdstat
+          mdadm --detail {{ raid_device }}
+          cd {{ raid_mount }} && echo 3 > /proc/sys/vm/drop_caches && sha256sum -c /root/raid6.sha256
+
+    - name: 06 - reconstrucción terminada
+      include_tasks: tasks/evidencia.yml
+      vars:
+        nombre: 06-reconstruido
+        titulo: Array reconstruido
+        cmd: |
+          sysctl -qw dev.raid.speed_limit_max=200000 dev.raid.speed_limit_min=1000
+          mdadm --wait {{ raid_device }} || true
+          cat /proc/mdstat
+          mdadm --detail {{ raid_device }}
+
+    - name: 07 - retirar el disco fallado y devolverlo como reserva
+      include_tasks: tasks/evidencia.yml
+      vars:
+        nombre: 07-reemplazo
+        titulo: "Retirar {{ victima }} y volver a añadirlo como reserva"
+        cmd: |
+          mdadm --manage {{ raid_device }} --remove {{ victima }}
+          mdadm --detail {{ raid_device }}
+          mdadm --zero-superblock {{ victima }}
+          mdadm --manage {{ raid_device }} --add {{ victima }}
+          mdadm --detail {{ raid_device }}
+
+    # Prueba extra (no está en el vídeo): la razón de ser de RAID 6
+    - name: 08 - dos discos fallados a la vez
+      include_tasks: tasks/evidencia.yml
+      vars:
+        nombre: 08-doble-fallo
+        titulo: "Extra: dos fallos simultáneos sin perder datos"
+        cmd: |
+          sysctl -qw dev.raid.speed_limit_max=10000
+          S=$(mdadm --detail {{ raid_device }} | awk 'NF>2 && $(NF-1)=="spare" {print $NF}'); mdadm {{ raid_device }} --remove $S
+          F=$(mdadm --detail {{ raid_device }} | awk '/active sync/ {print $NF}' | sort | head -2); echo "Fallan:" $F
+          mdadm {{ raid_device }} --fail $F
+          mdadm --detail {{ raid_device }}
+          cat /proc/mdstat
+          echo 3 > /proc/sys/vm/drop_caches; (cd {{ raid_mount }} && sha256sum -c /root/raid6.sha256)
+          mdadm {{ raid_device }} --remove $F
+          for d in $F; do mdadm --zero-superblock $d; mdadm {{ raid_device }} --add $d; done
+          mdadm {{ raid_device }} --add $S || (mdadm --zero-superblock $S && mdadm {{ raid_device }} --add $S)
+          sysctl -qw dev.raid.speed_limit_max=200000
+          mdadm --wait {{ raid_device }} || true
+          mdadm --detail {{ raid_device }}
+
+    - name: Reiniciar la VM para comprobar la persistencia
+      ansible.builtin.reboot:
+        reboot_timeout: 300
+
+    - name: 09 - tras el reinicio
+      include_tasks: tasks/evidencia.yml
+      vars:
+        nombre: 09-reinicio
+        titulo: El RAID se monta solo tras reiniciar
+        cmd: |
+          uptime
+          cat /proc/mdstat
+          findmnt {{ raid_mount }}
+          grep md0 /etc/fstab
+          grep -A3 'RAID6 ANSIBLE' /etc/mdadm/mdadm.conf
+          cd {{ raid_mount }} && sha256sum -c /root/raid6.sha256
+          mdadm --detail {{ raid_device }}

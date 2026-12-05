@@ -1,0 +1,34 @@
+# Discos y particiones
+# 2026-12-05 13:54:29 UTC
+$ lsblk -o NAME,SIZE,TYPE,FSTYPE,SERIAL,MOUNTPOINTS -e7
+$ fdisk -l /dev/sd[b-g] | grep -E '^/dev/'
+NAME     SIZE TYPE  FSTYPE            SERIAL     MOUNTPOINTS
+sda       10G disk                    os         
+├─sda1     9G part  ext4                         /
+├─sda14    4M part                               
+├─sda15  106M part  vfat                         /boot/efi
+└─sda16  913M part  ext4                         /boot
+sdb        1G disk                    RAID6DISK1 
+└─sdb1  1023M part  linux_raid_member            
+  └─md0    3G raid6 ext4                         /mnt/raid6
+sdc        1G disk                    RAID6DISK2 
+└─sdc1  1023M part  linux_raid_member            
+  └─md0    3G raid6 ext4                         /mnt/raid6
+sdd        1G disk                    RAID6DISK3 
+└─sdd1  1023M part  linux_raid_member            
+  └─md0    3G raid6 ext4                         /mnt/raid6
+sde        1G disk                    RAID6DISK4 
+└─sde1  1023M part  linux_raid_member            
+  └─md0    3G raid6 ext4                         /mnt/raid6
+sdf        1G disk                    RAID6DISK6 
+└─sdf1  1023M part  linux_raid_member            
+  └─md0    3G raid6 ext4                         /mnt/raid6
+sdg        1G disk                    RAID6DISK5 
+└─sdg1  1023M part                               
+vda      366K disk  iso9660                      
+/dev/sdb1        2048 2097151 2095104 1023M fd Linux raid autodetect
+/dev/sdc1        2048 2097151 2095104 1023M fd Linux raid autodetect
+/dev/sdd1        2048 2097151 2095104 1023M fd Linux raid autodetect
+/dev/sde1        2048 2097151 2095104 1023M fd Linux raid autodetect
+/dev/sdf1        2048 2097151 2095104 1023M fd Linux raid autodetect
+/dev/sdg1        2048 2097151 2095104 1023M fd Linux raid autodetect

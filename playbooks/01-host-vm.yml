@@ -1,0 +1,103 @@
+---
+- name: Preparar el hipervisor y arrancar la VM QEMU/KVM
+  hosts: hipervisor
+  become: true
+  tasks:
+    - name: Comprobar que existe /dev/kvm
+      ansible.builtin.stat:
+        path: /dev/kvm
+      register: kvm
+
+    - name: Abortar si no hay KVM
+      ansible.builtin.assert:
+        that: kvm.stat.exists
+
+    - name: Instalar QEMU y utilidades (sin libvirt, no toca la red del host)
+      ansible.builtin.apt:
+        name: [qemu-system-x86, qemu-utils, cloud-image-utils]
+        state: present
+        update_cache: true
+        install_recommends: false
+
+    - name: Directorio de trabajo de la VM
+      ansible.builtin.file:
+        path: "{{ vm_dir }}"
+        state: directory
+        owner: "{{ ansible_user }}"
+        mode: "0750"
+
+    - name: ¿Está ya la imagen base?
+      ansible.builtin.stat:
+        path: "{{ vm_dir }}/base.img"
+      register: base
+
+    # Solo se descarga una vez: "current" cambia con el tiempo y
+    # sustituir la base corrompería el overlay del sistema.
+    - name: Descargar imagen cloud de Ubuntu (checksum verificado)
+      ansible.builtin.get_url:
+        url: "{{ cloud_image_url }}"
+        dest: "{{ vm_dir }}/base.img"
+        checksum: "sha256:{{ cloud_image_sums }}"
+        owner: "{{ ansible_user }}"
+        mode: "0440"
+      when: not base.stat.exists
+
+    - name: Disco del sistema (overlay sobre la imagen base)
+      ansible.builtin.command:
+        cmd: qemu-img create -f qcow2 -b {{ vm_dir }}/base.img -F qcow2 {{ vm_dir }}/os.qcow2 {{ vm_os_disk_size }}
+        creates: "{{ vm_dir }}/os.qcow2"
+      become_user: "{{ ansible_user }}"
+
+    - name: Discos virtuales para el RAID
+      ansible.builtin.command:
+        cmd: qemu-img create -f qcow2 {{ vm_dir }}/disk{{ item }}.qcow2 {{ data_disk_size }}
+        creates: "{{ vm_dir }}/disk{{ item }}.qcow2"
+      become_user: "{{ ansible_user }}"
+      loop: "{{ range(1, data_disks + 1) | list }}"
+
+    - name: Configuración cloud-init
+      ansible.builtin.template:
+        src: ../templates/user-data.j2
+        dest: "{{ vm_dir }}/user-data"
+        owner: "{{ ansible_user }}"
+        mode: "0640"
+
+    - name: Metadatos cloud-init
+      ansible.builtin.copy:
+        content: "instance-id: {{ vm_name }}\nlocal-hostname: {{ vm_name }}\n"
+        dest: "{{ vm_dir }}/meta-data"
+        owner: "{{ ansible_user }}"
+        mode: "0640"
+
+    - name: Generar disco seed
+      ansible.builtin.command:
+        cmd: cloud-localds {{ vm_dir }}/seed.img {{ vm_dir }}/user-data {{ vm_dir }}/meta-data
+        creates: "{{ vm_dir }}/seed.img"
+      become_user: "{{ ansible_user }}"
+
+    - name: Unidad systemd de la VM
+      ansible.builtin.template:
+        src: ../templates/raid6-lab.service.j2
+        dest: "/etc/systemd/system/{{ vm_name }}.service"
+        mode: "0644"
+      register: unit
+
+    - name: Arrancar la VM
+      ansible.builtin.systemd:
+        name: "{{ vm_name }}"
+        state: "{{ 'restarted' if unit.changed else 'started' }}"
+        enabled: true
+        daemon_reload: true
+
+- name: Esperar a que la VM acepte SSH
+  hosts: raidvm
+  gather_facts: false
+  tasks:
+    - name: Esperar conexión
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Esperar a que termine cloud-init
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+      failed_when: false

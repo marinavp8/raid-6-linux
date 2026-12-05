@@ -1,0 +1,29 @@
+# Gestionado por Ansible
+[Unit]
+Description=VM QEMU/KVM del laboratorio RAID 6
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User={{ ansible_user }}
+SupplementaryGroups=kvm
+ExecStart=/usr/bin/qemu-system-x86_64 \
+  -name {{ vm_name }} \
+  -machine q35,accel=kvm -cpu host -smp {{ vm_cpus }} -m {{ vm_mem_mb }} \
+  -display none \
+  -serial file:{{ vm_dir }}/console.log \
+  -monitor unix:{{ vm_dir }}/monitor.sock,server,nowait \
+  -device virtio-scsi-pci,id=scsi0 \
+  -drive file={{ vm_dir }}/os.qcow2,if=none,id=os,format=qcow2 \
+  -device scsi-hd,drive=os,bus=scsi0.0,scsi-id=0,bootindex=1 \
+{% for i in range(1, data_disks + 1) %}
+  -drive file={{ vm_dir }}/disk{{ i }}.qcow2,if=none,id=d{{ i }},format=qcow2 \
+  -device scsi-hd,drive=d{{ i }},bus=scsi0.0,scsi-id={{ i }},serial=RAID6DISK{{ i }} \
+{% endfor %}
+  -drive file={{ vm_dir }}/seed.img,if=virtio,format=raw,readonly=on \
+  -netdev user,id=n0,hostfwd=tcp:127.0.0.1:{{ vm_ssh_port }}-:22 \
+  -device virtio-net-pci,netdev=n0
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

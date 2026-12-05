@@ -1,0 +1,39 @@
+# Disco de reserva (hot spare)
+# 2026-12-05 13:54:34 UTC
+$ mdadm --add /dev/md0 /dev/sdg1
+$ mdadm --detail /dev/md0
+mdadm: added /dev/sdg1
+/dev/md0:
+           Version : 1.2
+     Creation Time : Sat Dec  5 13:54:11 2026
+        Raid Level : raid6
+        Array Size : 3136512 (2.99 GiB 3.21 GB)
+     Used Dev Size : 1045504 (1021.00 MiB 1070.60 MB)
+      Raid Devices : 5
+     Total Devices : 6
+       Persistence : Superblock is persistent
+
+       Update Time : Sat Dec  5 13:54:34 2026
+             State : active 
+    Active Devices : 5
+   Working Devices : 6
+    Failed Devices : 0
+     Spare Devices : 1
+
+            Layout : left-symmetric
+        Chunk Size : 512K
+
+Consistency Policy : resync
+
+              Name : raid6-lab:0  (local to host raid6-lab)
+              UUID : e8e04151:6da8d5fa:97b5c30f:17ee7777
+            Events : 18
+
+    Number   Major   Minor   RaidDevice State
+       0       8       17        0      active sync   /dev/sdb1
+       1       8       33        1      active sync   /dev/sdc1
+       2       8       49        2      active sync   /dev/sdd1
+       3       8       65        3      active sync   /dev/sde1
+       4       8       81        4      active sync   /dev/sdf1
+
+       5       8       97        -      spare   /dev/sdg1

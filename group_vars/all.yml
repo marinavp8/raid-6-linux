@@ -1,0 +1,19 @@
+# --- VM ---
+vm_name: raid6-lab
+vm_dir: /var/lib/raid6-lab
+vm_cpus: 2
+vm_mem_mb: 2048
+vm_os_disk_size: 10G
+vm_ssh_port: 2226                 # solo en 127.0.0.1 del hipervisor
+vm_pubkey_file: ~/.ssh/cc.pub     # solo la clave PÚBLICA se copia a la VM
+cloud_image_url: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+cloud_image_sums: https://cloud-images.ubuntu.com/noble/current/SHA256SUMS
+
+# --- RAID (según la práctica) ---
+data_disks: 6                     # sdb..sdg
+data_disk_size: 1G
+raid_level: 6
+raid_device: /dev/md0
+raid_members: [sdb, sdc, sdd, sde, sdf]
+raid_spare: sdg
+raid_mount: /mnt/raid6

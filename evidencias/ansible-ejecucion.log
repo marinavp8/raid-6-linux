@@ -1,0 +1,239 @@
+
+PLAY [Preparar el hipervisor y arrancar la VM QEMU/KVM] ************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [raid-host]
+
+TASK [Comprobar que existe /dev/kvm] *******************************************
+ok: [raid-host]
+
+TASK [Abortar si no hay KVM] ***************************************************
+ok: [raid-host] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Instalar QEMU y utilidades (sin libvirt, no toca la red del host)] *******
+ok: [raid-host]
+
+TASK [Directorio de trabajo de la VM] ******************************************
+changed: [raid-host]
+
+TASK [¿Está ya la imagen base?] ************************************************
+ok: [raid-host]
+
+TASK [Descargar imagen cloud de Ubuntu (checksum verificado)] ******************
+changed: [raid-host]
+
+TASK [Disco del sistema (overlay sobre la imagen base)] ************************
+changed: [raid-host]
+
+TASK [Discos virtuales para el RAID] *******************************************
+changed: [raid-host] => (item=1)
+changed: [raid-host] => (item=2)
+changed: [raid-host] => (item=3)
+changed: [raid-host] => (item=4)
+changed: [raid-host] => (item=5)
+changed: [raid-host] => (item=6)
+
+TASK [Configuración cloud-init] ************************************************
+changed: [raid-host]
+
+TASK [Metadatos cloud-init] ****************************************************
+changed: [raid-host]
+
+TASK [Generar disco seed] ******************************************************
+changed: [raid-host]
+
+TASK [Unidad systemd de la VM] *************************************************
+changed: [raid-host]
+
+TASK [Arrancar la VM] **********************************************************
+changed: [raid-host]
+
+PLAY [Esperar a que la VM acepte SSH] ******************************************
+
+TASK [Esperar conexión] ********************************************************
+ok: [raid6-vm]
+
+TASK [Esperar a que termine cloud-init] ****************************************
+ok: [raid6-vm]
+
+PLAY [Crear el RAID 6, el sistema de ficheros y persistirlo] *******************
+
+TASK [Gathering Facts] *********************************************************
+ok: [raid6-vm]
+
+TASK [Instalar mdadm] **********************************************************
+ok: [raid6-vm]
+
+TASK [¿Existe ya el array?] ****************************************************
+ok: [raid6-vm]
+
+TASK [Leer serie de cada disco] ************************************************
+ok: [raid6-vm] => (item=sdb)
+ok: [raid6-vm] => (item=sdc)
+ok: [raid6-vm] => (item=sdd)
+ok: [raid6-vm] => (item=sde)
+ok: [raid6-vm] => (item=sdf)
+ok: [raid6-vm] => (item=sdg)
+
+TASK [Seguridad - sdb..sdg deben ser los discos de datos y estar vacíos] *******
+ok: [raid6-vm] => (item=sdb)
+ok: [raid6-vm] => (item=sdc)
+ok: [raid6-vm] => (item=sdd)
+ok: [raid6-vm] => (item=sde)
+ok: [raid6-vm] => (item=sdf)
+ok: [raid6-vm] => (item=sdg)
+
+TASK [Partición primaria tipo fd en el primer disco (fdisk: n p 1 t fd w)] *****
+changed: [raid6-vm]
+
+TASK [Copiar la tabla de particiones al resto con sfdisk] **********************
+changed: [raid6-vm] => (item=sdc)
+changed: [raid6-vm] => (item=sdd)
+changed: [raid6-vm] => (item=sde)
+changed: [raid6-vm] => (item=sdf)
+changed: [raid6-vm] => (item=sdg)
+
+TASK [Esperar a udev] **********************************************************
+changed: [raid6-vm]
+
+TASK [Crear el RAID 6] *********************************************************
+changed: [raid6-vm]
+
+TASK [Esperar a que termine la sincronización inicial] *************************
+ok: [raid6-vm]
+
+TASK [¿Tiene ya sistema de ficheros?] ******************************************
+ok: [raid6-vm]
+
+TASK [Crear ext4] **************************************************************
+changed: [raid6-vm]
+
+TASK [Punto de montaje] ********************************************************
+changed: [raid6-vm]
+
+TASK [Obtener la línea ARRAY] **************************************************
+ok: [raid6-vm]
+
+TASK [Guardar el array en /etc/mdadm/mdadm.conf] *******************************
+[WARNING]: Module remote_tmp /root/.ansible/tmp did not exist and was created
+with a mode of 0700, this may cause issues when running as another user. To
+avoid this, create the remote_tmp dir with the correct permissions manually
+changed: [raid6-vm]
+
+TASK [Actualizar initramfs] ****************************************************
+changed: [raid6-vm]
+
+TASK [Entrada en /etc/fstab] ***************************************************
+changed: [raid6-vm]
+
+TASK [Recargar systemd si cambió fstab] ****************************************
+ok: [raid6-vm]
+
+TASK [Montar según fstab] ******************************************************
+changed: [raid6-vm]
+
+PLAY [Probar el funcionamiento del RAID 6 y recoger evidencias] ****************
+
+TASK [Gathering Facts] *********************************************************
+ok: [raid6-vm]
+
+TASK [01 - discos y particiones] ***********************************************
+included: playbooks/tasks/evidencia.yml for raid6-vm
+
+TASK [Ejecutar: 01-discos] *****************************************************
+ok: [raid6-vm]
+
+TASK [Guardar: 01-discos] ******************************************************
+changed: [raid6-vm -> localhost]
+
+TASK [02 - estado del array] ***************************************************
+included: playbooks/tasks/evidencia.yml for raid6-vm
+
+TASK [Ejecutar: 02-array] ******************************************************
+ok: [raid6-vm]
+
+TASK [Guardar: 02-array] *******************************************************
+changed: [raid6-vm -> localhost]
+
+TASK [03 - escribir datos y checksums] *****************************************
+included: playbooks/tasks/evidencia.yml for raid6-vm
+
+TASK [Ejecutar: 03-datos] ******************************************************
+ok: [raid6-vm]
+
+TASK [Guardar: 03-datos] *******************************************************
+changed: [raid6-vm -> localhost]
+
+TASK [Leer miembros actuales] **************************************************
+ok: [raid6-vm]
+
+TASK [Añadir el disco de reserva si no hay ninguno] ****************************
+included: playbooks/tasks/evidencia.yml for raid6-vm
+
+TASK [Ejecutar: 04-spare] ******************************************************
+ok: [raid6-vm]
+
+TASK [Guardar: 04-spare] *******************************************************
+changed: [raid6-vm -> localhost]
+
+TASK [Elegir el disco que va a fallar y la reserva que entrará] ****************
+ok: [raid6-vm]
+
+TASK [Fijar variables] *********************************************************
+ok: [raid6-vm]
+
+TASK [05 - fallo de un disco y reconstrucción automática] **********************
+included: playbooks/tasks/evidencia.yml for raid6-vm
+
+TASK [Ejecutar: 05-fallo] ******************************************************
+ok: [raid6-vm]
+
+TASK [Guardar: 05-fallo] *******************************************************
+changed: [raid6-vm -> localhost]
+
+TASK [06 - reconstrucción terminada] *******************************************
+included: playbooks/tasks/evidencia.yml for raid6-vm
+
+TASK [Ejecutar: 06-reconstruido] ***********************************************
+ok: [raid6-vm]
+
+TASK [Guardar: 06-reconstruido] ************************************************
+changed: [raid6-vm -> localhost]
+
+TASK [07 - retirar el disco fallado y devolverlo como reserva] *****************
+included: playbooks/tasks/evidencia.yml for raid6-vm
+
+TASK [Ejecutar: 07-reemplazo] **************************************************
+ok: [raid6-vm]
+
+TASK [Guardar: 07-reemplazo] ***************************************************
+changed: [raid6-vm -> localhost]
+
+TASK [08 - dos discos fallados a la vez] ***************************************
+included: playbooks/tasks/evidencia.yml for raid6-vm
+
+TASK [Ejecutar: 08-doble-fallo] ************************************************
+ok: [raid6-vm]
+
+TASK [Guardar: 08-doble-fallo] *************************************************
+changed: [raid6-vm -> localhost]
+
+TASK [Reiniciar la VM para comprobar la persistencia] **************************
+changed: [raid6-vm]
+
+TASK [09 - tras el reinicio] ***************************************************
+included: playbooks/tasks/evidencia.yml for raid6-vm
+
+TASK [Ejecutar: 09-reinicio] ***************************************************
+ok: [raid6-vm]
+
+TASK [Guardar: 09-reinicio] ****************************************************
+changed: [raid6-vm -> localhost]
+
+PLAY RECAP *********************************************************************
+raid-host                  : ok=14   changed=9    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+raid6-vm                   : ok=53   changed=20   unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+
